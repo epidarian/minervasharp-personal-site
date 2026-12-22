@@ -16,6 +16,7 @@ import { Contact } from "./pages/Contact";
 import { Ops } from "./pages/Ops";
 import { PlainNotFound } from "./pages/PlainNotFound";
 import { Resume } from "./pages/Resume";
+import { StellarScheduler } from "./pages/StellarScheduler";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("root element not found");
@@ -32,6 +33,10 @@ createRoot(root).render(
         <Route path="/contact" element={<Contact />} />
         <Route path="/resume" element={<Resume />} />
         <Route path="/ops" element={<Ops />} />
+        <Route path="/pick-a-time" element={<StellarScheduler />} />
+        <Route path="/pick-a-time/:pollId" element={<StellarScheduler />} />
+        <Route path="/stellar-scheduler" element={<StellarScheduler />} />
+        <Route path="/stellar-scheduler/:pollId" element={<StellarScheduler />} />
         <Route path="*" element={<PlainNotFound />} />
       </Routes>
     </BrowserRouter>

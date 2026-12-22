@@ -45,7 +45,8 @@
 		{
 			"binding": "DB",
 			"database_name": "minervasharp-ops",
-			"database_id": "a329c550-1932-4bcd-b8d5-9a2b4583741c"
+			"database_id": "a329c550-1932-4bcd-b8d5-9a2b4583741c",
+			"migrations_dir": "migrations"
 		}
 	]
 }

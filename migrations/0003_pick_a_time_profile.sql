@@ -1,0 +1,2 @@
+ALTER TABLE ss_users ADD COLUMN color TEXT;
+ALTER TABLE ss_users ADD COLUMN picture_custom INTEGER NOT NULL DEFAULT 0;

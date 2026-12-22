@@ -5,3 +5,8 @@ TURNSTILE_SECRET=1x0000000000000000000000000000000AA
 # Ops gate. Set the real value locally, and in production with:
 # npx wrangler secret put OPS_PASSWORD
 OPS_PASSWORD=
+# Pick-a-time Google OAuth. Leave blank locally until a Google client exists.
+# Production: npx wrangler secret put GOOGLE_CLIENT_ID
+#             npx wrangler secret put GOOGLE_CLIENT_SECRET
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=

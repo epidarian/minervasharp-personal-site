@@ -1,0 +1,2 @@
+ALTER TABLE ss_polls ADD COLUMN color TEXT;
+ALTER TABLE ss_polls ADD COLUMN kind TEXT NOT NULL DEFAULT 'request';

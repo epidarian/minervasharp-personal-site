@@ -1,6 +1,7 @@
 /// <reference path="../worker-configuration.d.ts" />
 
 import { handleOpsApi, handlePostsApi } from "./api";
+import { handleSchedulerApi } from "./scheduler";
 import { insertContactMessage } from "./db";
 import { json } from "./http";
 import { plainNotFound } from "./not-found";
@@ -172,6 +173,9 @@ export default {
     const opsResponse = await handleOpsApi(request, env, url);
     if (opsResponse) return opsResponse;
 
+    const schedulerResponse = await handleSchedulerApi(request, env, url);
+    if (schedulerResponse) return schedulerResponse;
+
     if (url.pathname.startsWith("/api/")) {
       return json({ ok: false, error: "not_found" }, 404);
     }
@@ -187,6 +191,14 @@ export default {
         return Response.redirect(new URL("/ops", url).href, 308);
       }
       return env.ASSETS.fetch(request);
+    }
+
+    if (url.pathname === "/stellar-scheduler" || url.pathname === "/stellar-scheduler/") {
+      return Response.redirect(new URL("/pick-a-time", url).href, 308);
+    }
+    const oldPoll = /^\/stellar-scheduler\/([a-zA-Z0-9_-]+)\/?$/.exec(url.pathname);
+    if (oldPoll) {
+      return Response.redirect(new URL(`/pick-a-time/${oldPoll[1]}`, url).href, 308);
     }
 
     if (isAppRoute(url.pathname)) {
@@ -218,9 +230,15 @@ function isAppRoute(pathname: string): boolean {
     pathname === "/blog" ||
     pathname === "/blog/" ||
     pathname === "/contact" ||
-    pathname === "/contact/"
+    pathname === "/contact/" ||
+    pathname === "/pick-a-time" ||
+    pathname === "/pick-a-time/" ||
+    pathname === "/stellar-scheduler" ||
+    pathname === "/stellar-scheduler/"
   ) {
     return true;
   }
-  return /^\/blog\/[^/]+\/?$/.test(pathname);
+  if (/^\/blog\/[^/]+\/?$/.test(pathname)) return true;
+  if (/^\/pick-a-time\/[a-zA-Z0-9_-]+\/?$/.test(pathname)) return true;
+  return /^\/stellar-scheduler\/[a-zA-Z0-9_-]+\/?$/.test(pathname);
 }
