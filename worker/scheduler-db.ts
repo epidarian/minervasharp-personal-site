@@ -61,58 +61,89 @@ export async function getPoll(db: D1Database, id: string): Promise<PollRow | nul
     .first<PollRow>();
 }
 
+// Slot lists are passed as one JSON array and expanded with json_each, so a write of
+// up to 2000 slots is a single statement instead of one round trip per 40 rows.
+function insertSlotsStatement(db: D1Database, pollId: string, slots: string[]): D1PreparedStatement {
+  return db
+    .prepare("INSERT OR IGNORE INTO ss_slots (poll_id, start_utc) SELECT ?, value FROM json_each(?)")
+    .bind(pollId, JSON.stringify(slots));
+}
+
+function replaceVotesStatements(
+  db: D1Database,
+  pollId: string,
+  userId: string,
+  slots: string[],
+): D1PreparedStatement[] {
+  const statements = [
+    db.prepare("DELETE FROM ss_votes WHERE poll_id = ? AND user_id = ?").bind(pollId, userId),
+  ];
+  if (slots.length) {
+    statements.push(
+      db
+        .prepare(
+          "INSERT OR IGNORE INTO ss_votes (poll_id, user_id, start_utc) SELECT ?, ?, value FROM json_each(?)",
+        )
+        .bind(pollId, userId, JSON.stringify(slots)),
+    );
+  }
+  return statements;
+}
+
+/** Creates the poll, its slots and (optionally) the owner's votes in one transaction. */
 export async function insertPoll(
   db: D1Database,
   poll: PollRow,
   slots: string[],
+  ownerVotes: string[] = [],
 ): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO ss_polls
-        (id, owner_id, title, start_utc, end_utc, slot_minutes, timezone, recur_json, color, kind)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      poll.id,
-      poll.owner_id,
-      poll.title,
-      poll.start_utc,
-      poll.end_utc,
-      poll.slot_minutes,
-      poll.timezone,
-      poll.recur_json,
-      poll.color,
-      poll.kind,
-    )
-    .run();
-
-  await insertSlots(db, poll.id, slots);
-}
-
-export async function insertSlots(db: D1Database, pollId: string, slots: string[]): Promise<void> {
-  if (slots.length === 0) return;
-  const existing = new Set(await listSlots(db, pollId));
-  const fresh = slots.filter((start) => !existing.has(start));
-  for (let i = 0; i < fresh.length; i += 40) {
-    const chunk = fresh.slice(i, i + 40);
-    await db.batch(
-      chunk.map((start) =>
-        db.prepare("INSERT OR IGNORE INTO ss_slots (poll_id, start_utc) VALUES (?, ?)").bind(pollId, start),
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO ss_polls
+          (id, owner_id, title, start_utc, end_utc, slot_minutes, timezone, recur_json, color, kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        poll.id,
+        poll.owner_id,
+        poll.title,
+        poll.start_utc,
+        poll.end_utc,
+        poll.slot_minutes,
+        poll.timezone,
+        poll.recur_json,
+        poll.color,
+        poll.kind,
       ),
-    );
-  }
+  ];
+  if (slots.length) statements.push(insertSlotsStatement(db, poll.id, slots));
+  if (ownerVotes.length) statements.push(...replaceVotesStatements(db, poll.id, poll.owner_id, ownerVotes));
+  await db.batch(statements);
 }
 
-export async function updatePollWindow(
+/**
+ * Replaces one person's votes atomically. For availability polls, `grow` also adds any
+ * new slots and widens the poll window in the same transaction.
+ */
+export async function saveVotes(
   db: D1Database,
   pollId: string,
-  startUtc: string,
-  endUtc: string,
+  userId: string,
+  slots: string[],
+  grow?: { startUtc: string; endUtc: string },
 ): Promise<void> {
-  await db
-    .prepare("UPDATE ss_polls SET start_utc = ?, end_utc = ? WHERE id = ?")
-    .bind(startUtc, endUtc, pollId)
-    .run();
+  const statements: D1PreparedStatement[] = [];
+  if (grow && slots.length) {
+    statements.push(
+      insertSlotsStatement(db, pollId, slots),
+      db
+        .prepare("UPDATE ss_polls SET start_utc = ?, end_utc = ? WHERE id = ?")
+        .bind(grow.startUtc, grow.endUtc, pollId),
+    );
+  }
+  statements.push(...replaceVotesStatements(db, pollId, userId, slots));
+  await db.batch(statements);
 }
 
 export async function listAllSlots(
@@ -130,40 +161,6 @@ export async function listSlots(db: D1Database, pollId: string): Promise<string[
     .bind(pollId)
     .all<{ start_utc: string }>();
   return result.results.map((row) => row.start_utc);
-}
-
-export async function listUserVotes(
-  db: D1Database,
-  pollId: string,
-  userId: string,
-): Promise<string[]> {
-  const result = await db
-    .prepare("SELECT start_utc FROM ss_votes WHERE poll_id = ? AND user_id = ?")
-    .bind(pollId, userId)
-    .all<{ start_utc: string }>();
-  return result.results.map((row) => row.start_utc);
-}
-
-export async function replaceVotes(
-  db: D1Database,
-  pollId: string,
-  userId: string,
-  slots: string[],
-): Promise<void> {
-  await db
-    .prepare("DELETE FROM ss_votes WHERE poll_id = ? AND user_id = ?")
-    .bind(pollId, userId)
-    .run();
-  for (let i = 0; i < slots.length; i += 40) {
-    const chunk = slots.slice(i, i + 40);
-    await db.batch(
-      chunk.map((start) =>
-        db
-          .prepare("INSERT INTO ss_votes (poll_id, user_id, start_utc) VALUES (?, ?, ?)")
-          .bind(pollId, userId, start),
-      ),
-    );
-  }
 }
 
 export async function listVotes(db: D1Database, pollId: string): Promise<VoteRow[]> {

@@ -33,17 +33,31 @@ export function isTimeZone(value: string): boolean {
   }
 }
 
+// Creating a formatter is far more expensive than using one; vote saves validate up to
+// 2000 timestamps, so keep one formatter per zone for the life of the isolate.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function zoneFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = formatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    if (formatters.size > 200) formatters.clear();
+    formatters.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
 export function partsInZone(ms: number, timeZone: string): ZoneParts {
-  const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "short",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const fmt = zoneFormatter(timeZone);
   const map: Record<string, string> = {};
   for (const part of fmt.formatToParts(new Date(ms))) {
     if (part.type !== "literal") map[part.type] = part.value;

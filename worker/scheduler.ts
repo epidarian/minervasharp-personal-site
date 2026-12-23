@@ -13,18 +13,15 @@ import {
   getPoll,
   insertPoll,
   insertPretendGuest,
-  insertSlots,
   isPollGuest,
   listAllPolls,
   listAllSlots,
   listPeople,
   listSlots,
-  listUserVotes,
   listVotes,
   parseRecur,
   removePretendGuest,
-  replaceVotes,
-  updatePollWindow,
+  saveVotes,
   updateProfile,
   type PollRow,
 } from "./scheduler-db";
@@ -210,8 +207,7 @@ export async function handleSchedulerApi(
 
   if (path === "/api/pick-a-time/polls" && request.method === "GET") {
     if (!user) return json({ ok: false, error: "unauthorized" }, 401);
-    const polls = await listAllPolls(env.DB);
-    const slots = await listAllSlots(env.DB);
+    const [polls, slots] = await Promise.all([listAllPolls(env.DB), listAllSlots(env.DB)]);
     const byPoll = new Map<string, string[]>();
     for (const slot of slots) {
       const list = byPoll.get(slot.poll_id) ?? [];
@@ -272,10 +268,8 @@ export async function handleSchedulerApi(
         kind,
       },
       slots,
+      kind === "availability" ? slots : [],
     );
-    if (kind === "availability" && slots.length) {
-      await replaceVotes(env.DB, id, user.id, slots);
-    }
     return json({ ok: true, id });
   }
 
@@ -293,17 +287,19 @@ export async function handleSchedulerApi(
 
   if (!action && request.method === "GET") {
     if (!user) return json({ ok: false, error: "unauthorized" }, 401);
-    const slots = await listSlots(env.DB, pollId);
-    const votes = await listVotes(env.DB, pollId);
+    const [slots, votes, people] = await Promise.all([
+      listSlots(env.DB, pollId),
+      listVotes(env.DB, pollId),
+      listPeople(env.DB, pollId, user.id),
+    ]);
     const counts: Record<string, number> = {};
     for (const slot of slots) counts[slot] = 0;
+    const mine: string[] = [];
     for (const vote of votes) {
       counts[vote.start_utc] = (counts[vote.start_utc] ?? 0) + 1;
+      if (vote.user_id === user.id) mine.push(vote.start_utc);
     }
-
-    const people = user ? await listPeople(env.DB, pollId, user.id) : [];
-    const mine = user ? await listUserVotes(env.DB, pollId, user.id) : [];
-    const isOwner = Boolean(user && user.id === poll.owner_id);
+    const isOwner = user.id === poll.owner_id;
 
     return json({
       ok: true,
@@ -385,35 +381,32 @@ export async function handleSchedulerApi(
       ? parseHourSlots(raw, poll.timezone, { allowEmpty: true, anyMinute: true })
       : null;
     if (availability && !parsed) return json({ ok: false, error: "invalid_slots" }, 400);
-    const allowed = availability ? null : new Set(await listSlots(env.DB, pollId));
-    const chosen: string[] = [];
+    const existing = await listSlots(env.DB, pollId);
+    let chosen: string[];
+    let grow: { startUtc: string; endUtc: string } | undefined;
     if (availability && parsed) {
-      chosen.push(...parsed);
-    } else {
-      for (const value of raw) {
-        if (typeof value !== "string" || !allowed?.has(value)) {
+      chosen = parsed;
+      if (chosen.length) {
+        const merged = [...new Set([...existing, ...chosen])].sort();
+        const startMs = Date.parse(merged[0] ?? "");
+        const endMs = Date.parse(merged[merged.length - 1] ?? "") + 60 * 60_000;
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs - startMs > MAX_RANGE_MS) {
           return json({ ok: false, error: "invalid_slots" }, 400);
         }
-        if (!chosen.includes(value)) chosen.push(value);
+        grow = { startUtc: new Date(startMs).toISOString(), endUtc: new Date(endMs).toISOString() };
       }
-    }
-    if (availability && chosen.length) {
-      const existing = await listSlots(env.DB, pollId);
-      const merged = [...new Set([...existing, ...chosen])].sort();
-      const startMs = Date.parse(merged[0] ?? "");
-      const endMs = Date.parse(merged[merged.length - 1] ?? "") + 60 * 60_000;
-      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs - startMs > MAX_RANGE_MS) {
-        return json({ ok: false, error: "invalid_slots" }, 400);
+    } else {
+      const allowed = new Set(existing);
+      const picked = new Set<string>();
+      for (const value of raw) {
+        if (typeof value !== "string" || !allowed.has(value)) {
+          return json({ ok: false, error: "invalid_slots" }, 400);
+        }
+        picked.add(value);
       }
-      await insertSlots(env.DB, pollId, chosen);
-      await updatePollWindow(
-        env.DB,
-        pollId,
-        new Date(startMs).toISOString(),
-        new Date(endMs).toISOString(),
-      );
+      chosen = [...picked];
     }
-    await replaceVotes(env.DB, pollId, voterId, chosen);
+    await saveVotes(env.DB, pollId, voterId, chosen, grow);
     return json({ ok: true, mine: chosen });
   }
 

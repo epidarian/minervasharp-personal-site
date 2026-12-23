@@ -21,44 +21,74 @@ export function detectTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
+// Building an Intl.DateTimeFormat costs ~0.1ms and the calendar grids convert thousands
+// of timestamps per render, so formatters and conversion results are cached.
+const CACHE_LIMIT = 50_000;
+const partsFormatters = new Map<string, Intl.DateTimeFormat>();
+const partsCache = new Map<string, ZoneParts>();
+
+function remember<V>(cache: Map<string, V>, key: string, value: V): V {
+  if (cache.size >= CACHE_LIMIT) cache.clear();
+  cache.set(key, value);
+  return value;
+}
+
+function partsFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = partsFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    partsFormatters.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
 export function partsInZone(iso: string, timeZone: string): ZoneParts {
-  const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "short",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const cacheKey = `${timeZone}|${iso}`;
+  const cached = partsCache.get(cacheKey);
+  if (cached) return cached;
   const map: Record<string, string> = {};
-  for (const part of fmt.formatToParts(new Date(iso))) {
+  for (const part of partsFormatter(timeZone).formatToParts(new Date(iso))) {
     if (part.type !== "literal") map[part.type] = part.value;
   }
-  return {
+  return remember(partsCache, cacheKey, {
     weekday: WEEKDAY[map.weekday ?? ""] ?? 0,
     year: Number(map.year),
     month: Number(map.month),
     day: Number(map.day),
     hour: Number(map.hour),
     minute: Number(map.minute),
-  };
+  });
 }
 
 export function dateKey(parts: ZoneParts): string {
   return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 }
 
+const slotFormatters = new Map<string, Intl.DateTimeFormat>();
+
 export function formatSlot(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(iso));
+  let fmt = slotFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    slotFormatters.set(timeZone, fmt);
+  }
+  return fmt.format(new Date(iso));
 }
 
 export function formatDay(isoDate: string, timeZone: string): string {
@@ -72,22 +102,24 @@ export function formatDay(isoDate: string, timeZone: string): string {
   }).format(new Date(utc));
 }
 
+const HOUR_FMT = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+const HOUR_ONLY_FMT = new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZone: "UTC" });
+const hourLabels = new Map<string, string>();
+
+function hourLabel(fmt: Intl.DateTimeFormat, key: string, hour: number, minute: number): string {
+  const cached = hourLabels.get(key);
+  if (cached) return cached;
+  const label = fmt.format(new Date(Date.UTC(2020, 0, 1, hour, minute)));
+  hourLabels.set(key, label);
+  return label;
+}
+
 export function formatHour(hour: number, minute: number): string {
-  const date = new Date(Date.UTC(2020, 0, 1, hour, minute));
-  return new Intl.DateTimeFormat("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "UTC",
-  }).format(date);
+  return hourLabel(HOUR_FMT, `l${hour}:${minute}`, hour, minute);
 }
 
 export function formatHourShort(hour: number, minute: number): string {
-  const date = new Date(Date.UTC(2020, 0, 1, hour, minute));
-  return new Intl.DateTimeFormat("en-US", {
-    hour: "numeric",
-    minute: minute ? "2-digit" : undefined,
-    timeZone: "UTC",
-  }).format(date);
+  return hourLabel(minute ? HOUR_FMT : HOUR_ONLY_FMT, `s${hour}:${minute}`, hour, minute);
 }
 
 const POLL_COLORS = ["#7cc4ff", "#ffb547", "#ff8f7a", "#9be7a8", "#d4b3ff", "#7ad7d1", "#ffc766"];
@@ -123,7 +155,16 @@ export function localInputValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+const localToUtcCache = new Map<string, number | null>();
+
 export function zonedLocalToUtcMs(local: string, timeZone: string): number | null {
+  const cacheKey = `${timeZone}|${local}`;
+  const cached = localToUtcCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  return remember(localToUtcCache, cacheKey, computeZonedLocalToUtcMs(local, timeZone));
+}
+
+function computeZonedLocalToUtcMs(local: string, timeZone: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(local);
   if (!match) return null;
   const year = Number(match[1]);
